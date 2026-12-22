@@ -5,13 +5,17 @@ Run with:
     uv run -m pydantic_ai_examples.bank_support
 """
 
+import os
 import sqlite3
 from dataclasses import dataclass
 
+from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import Agent, RunContext, ToolOutput
 from pydantic_ai.capabilities import Caching
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 
 @dataclass
@@ -51,10 +55,36 @@ class SupportOutput(BaseModel):
     """Risk level of query"""
 
 
+# support_agent = Agent(
+#     'google:gemini-3.5-flash-lite',
+#     deps_type=SupportDependencies,
+#     output_type=SupportOutput,
+#     instructions=(
+#         'You are a support agent in our bank, give the '
+#         'customer support and judge the risk level of their query. '
+#         "Reply using the customer's name."
+#     ),
+#     capabilities=[Caching()],
+# )
+
+ANTHROPIC_PROXY_BASE_URL = os.environ['ANTHROPIC_PROXY_BASE_URL']
+
+client = AsyncAnthropic(
+    base_url=ANTHROPIC_PROXY_BASE_URL,
+    api_key='unused',
+    default_headers={
+        'Authorization': f'Bearer {os.environ["ANTHROPIC_LOCAL_PROXY_KEY"]}'
+    },
+)
+model = AnthropicModel(
+    'claude-sonnet-5-5',
+    provider=AnthropicProvider(anthropic_client=client),
+)
+
 support_agent = Agent(
-    'openai:gpt-5.2',
+    model,
     deps_type=SupportDependencies,
-    output_type=SupportOutput,
+    output_type=ToolOutput(SupportOutput),
     instructions=(
         'You are a support agent in our bank, give the '
         'customer support and judge the risk level of their query. '
@@ -79,6 +109,12 @@ async def customer_balance(ctx: RunContext[SupportDependencies]) -> str:
     return f'${balance:.2f}'
 
 
+@support_agent.tool
+async def customer_active_accounts_number(ctx: RunContext[SupportDependencies]) -> int:
+    """Returns number of active accounts of the customer."""
+    return 2
+
+
 if __name__ == '__main__':
     with sqlite3.connect(':memory:') as con:
         cur = con.cursor()
@@ -92,12 +128,16 @@ if __name__ == '__main__':
         deps = SupportDependencies(customer_id=123, db=DatabaseConn(sqlite_conn=con))
         result = support_agent.run_sync('What is my balance?', deps=deps)
         print(result.output)
-        """
-        support_advice='Hello John, your current account balance, including pending transactions, is $123.45.' block_card=False risk=1
-        """
+        # """
+        # support_advice='Hello John, your current account balance, including pending transactions, is $123.45.' block_card=False risk=1
+        # """
 
         result = support_agent.run_sync('I just lost my card!', deps=deps)
         print(result.output)
-        """
-        support_advice="I'm sorry to hear that, John. We are temporarily blocking your card to prevent unauthorized transactions." block_card=True risk=8
-        """
+        # """
+        # support_advice="I'm sorry to hear that, John. We are temporarily blocking your card to prevent unauthorized transactions." block_card=True risk=8
+        # """
+        result = support_agent.run_sync(
+            'How many active accounts do I have?', deps=deps
+        )
+        print(result.output)
